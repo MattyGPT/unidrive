@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "unidrive.status",
+  "name": "UniDrive",
+  "version": "1.0.0",
+  "author": "MattyGPT",
+  "license": "MIT",
+  "description": "Live 2-way Synology NAS sync status, recent transfers, and quick controls for UniDrive.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "UniDrive",
+    "description": "Synology NAS 2-way sync status and activity popover.",
+    "category": "Files",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

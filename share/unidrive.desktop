@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=UniDrive
+Comment=2-way Synology NAS sync over Unison and NFSv3
+Comment[da]=To-vejs Synology NAS-synkronisering via Unison og NFSv3
+Exec=unidrive open
+Icon=unidrive
+Terminal=false
+Categories=Utility;FileTools;
+StartupWMClass=unidrive
