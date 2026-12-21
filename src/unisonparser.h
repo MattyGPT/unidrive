@@ -60,7 +60,11 @@ private:
     QString m_buffer;
     QHash<QString, QString> m_inFlightAction; // path -> action ("upload", "download", "delete")
     QHash<QString, QString> m_inFlightNote;   // path -> detail note
+    bool m_hasPendingFailure = false;
+    ParsedEvent m_pendingFailure;
     ParsedProgress m_progress;
     QList<ParsedEvent> m_allEvents;
     QString m_lastError;
+
+    void flushPendingFailure(QList<ParsedEvent> *emitted);
 };

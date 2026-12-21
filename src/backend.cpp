@@ -337,6 +337,93 @@ bool Backend::saveProfile(const QString &name, const QString &localRoot, const Q
     return true;
 }
 
+bool Backend::addProfileIgnore(const QString &profileName, const QString &ignoreExpr) {
+    const QString expr = ignoreExpr.trimmed();
+    if (profileName.trimmed().isEmpty() || expr.isEmpty()) {
+        setFeedback(QStringLiteral("Missing profile name or ignore expression."), true);
+        return false;
+    }
+    for (SyncProfile p : std::as_const(m_diskProfiles)) {
+        if (p.name != profileName)
+            continue;
+        if (p.ignores.contains(expr)) {
+            setFeedback(QStringLiteral("Profile '%1' already ignores %2.").arg(profileName, expr));
+            return true;
+        }
+        p.ignores.append(expr);
+        QString err;
+        if (!ProfileStore::saveProfile(m_paths.unisonDir, m_paths.stateDir, p, &err)) {
+            setFeedback(err, true);
+            return false;
+        }
+        reloadAll();
+        setFeedback(QStringLiteral("Added ignore '%1' to profile '%2'.").arg(expr, profileName));
+        return true;
+    }
+    setFeedback(QStringLiteral("Profile not found: ") + profileName, true);
+    return false;
+}
+
+QString Backend::lookupEventLogDetail(const QString &profileName, const QString &relativePath) const {
+    if (profileName.isEmpty() || relativePath.isEmpty())
+        return {};
+
+    QString logPath = m_paths.unisonLogFile(profileName);
+    for (const SyncProfile &p : std::as_const(m_diskProfiles)) {
+        if (p.name == profileName && !p.logFile.isEmpty()) {
+            logPath = p.logFile;
+            break;
+        }
+    }
+
+    QFile file(logPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+
+    // Read up to the last 512 KiB of the profile log so lookup stays instant.
+    constexpr qint64 kMaxTail = 512 * 1024;
+    if (file.size() > kMaxTail)
+        file.seek(file.size() - kMaxTail);
+
+    const QString text = QString::fromUtf8(file.readAll());
+    const QString needle = QStringLiteral("Failed [") + relativePath + QStringLiteral("]:");
+    const qsizetype pos = text.lastIndexOf(needle);
+    if (pos < 0)
+        return {};
+
+    const QStringList lines = text.mid(pos).split(QLatin1Char('\n'));
+    QStringList collected;
+    for (qsizetype i = 0; i < lines.size() && i < 8; ++i) {
+        const QString line = lines[i].trimmed();
+        if (i > 0) {
+            if (line.isEmpty()
+                || line.startsWith(QStringLiteral("[BGN]"))
+                || line.startsWith(QStringLiteral("[END]"))
+                || line.startsWith(QStringLiteral("Failed ["))
+                || line.startsWith(QStringLiteral("Unison "))
+                || line.startsWith(QStringLiteral("Synchronization "))) {
+                break;
+            }
+        }
+        collected.append(line);
+    }
+    return collected.join(QLatin1Char('\n'));
+}
+
+void Backend::openProfileLog(const QString &profileName) {
+    QString logPath = m_paths.unisonLogFile(profileName);
+    for (const SyncProfile &p : std::as_const(m_diskProfiles)) {
+        if (p.name == profileName && !p.logFile.isEmpty()) {
+            logPath = p.logFile;
+            break;
+        }
+    }
+    if (QFileInfo::exists(logPath))
+        QProcess::startDetached(QStringLiteral("xdg-open"), {logPath});
+    else
+        setFeedback(QStringLiteral("No Unison log file found yet for '%1'.").arg(profileName), true);
+}
+
 void Backend::toggleProfileEnabled(const QString &name) {
     if (m_config.disabledProfiles.contains(name))
         m_config.disabledProfiles.removeAll(name);

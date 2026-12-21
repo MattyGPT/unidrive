@@ -202,6 +202,18 @@ private slots:
         QVERIFY(backend.saveProfile("work", dir.filePath("local"), dir.filePath("remote"),
                                     "two-way", "Name *.tmp", true, 3, true));
         QCOMPARE(backend.profiles().size(), 1);
+        QVERIFY(backend.addProfileIgnore("work", "Path .config/browser"));
+        const QString ignoresText = backend.profiles().first().toMap().value("ignoresText").toString();
+        QVERIFY(ignoresText.contains("Path .config/browser"));
+
+        QVERIFY(QDir().mkpath(paths.stateDir));
+        QVERIFY(write(paths.unisonLogFile("work"),
+                      "Failed [.config/browser/State]: The source file /home/alice/.config/browser/State\n"
+                      "has been modified during synchronization.  Transfer aborted.\n"
+                      "[BGN] Copying ok.txt from /a to /b\n"));
+        const QString detail = backend.lookupEventLogDetail("work", ".config/browser/State");
+        QVERIFY(detail.contains("modified during synchronization"));
+
         QSignalSpy pickSpy(&backend, &Backend::folderPicked);
         backend.pickFolder("editLocal", "");
         QCOMPARE(pickSpy.count(), 1);
@@ -280,8 +292,11 @@ private slots:
             "[END] Updating file photos/a.jpg\n"
             "[BGN] Deleting old.txt from /mnt/nas/alice/Drive/Workstation\n"
             "[END] Deleting old.txt\n"
-            "Failed [.codex]: Error in copying locally\n"
-            "Synchronization complete at 19:15:00  (3 items transferred, 1 skipped, 1 failed)\n";
+            "Failed [.codex]: Error in copying locally:\n"
+            "/home/alice/.codex/state.sqlite-wal: No such file or directory\n"
+            "Failed [.config/chrome/Local State]: The source file /home/alice/.config/chrome/Local State\n"
+            "has been modified during synchronization.  Transfer aborted.\n"
+            "Synchronization complete at 19:15:00  (3 items transferred, 1 skipped, 2 failed)\n";
 
         // Feed in small chunks to verify streaming buffer handling.
         QList<ParsedEvent> events;
@@ -289,7 +304,7 @@ private slots:
             events.append(parser.feed(sample.mid(i, 19)));
         events.append(parser.finish());
 
-        QCOMPARE(events.size(), 4);
+        QCOMPARE(events.size(), 5);
         QCOMPARE(events[0].action, QString("upload"));
         QCOMPARE(events[0].path, QString("Documents/notes.md"));
         QCOMPARE(events[1].action, QString("download"));
@@ -298,11 +313,15 @@ private slots:
         QCOMPARE(events[2].path, QString("old.txt"));
         QCOMPARE(events[3].action, QString("failed"));
         QCOMPARE(events[3].path, QString(".codex"));
+        QVERIFY(events[3].message.contains("No such file or directory"));
+        QCOMPARE(events[4].action, QString("failed"));
+        QCOMPARE(events[4].path, QString(".config/chrome/Local State"));
+        QVERIFY(events[4].message.contains("modified during synchronization"));
 
         QCOMPARE(parser.progress().percent, 100);
         QCOMPARE(parser.progress().transferred, 3);
         QCOMPARE(parser.progress().skipped, 1);
-        QCOMPARE(parser.progress().failed, 1);
+        QCOMPARE(parser.progress().failed, 2);
         QCOMPARE(parser.progress().rateText, QString("10.4 MiB/s"));
         QCOMPARE(UnisonParser::parseHumanBytes("1.50 MiB"), static_cast<qint64>(1572864));
     }

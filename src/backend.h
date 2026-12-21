@@ -119,6 +119,9 @@ public:
     Q_INVOKABLE bool saveProfile(const QString &name, const QString &localRoot, const QString &remoteRoot,
                                  const QString &mode, const QString &ignoresText, bool confirmBigDel,
                                  int maxBackups, bool enabled);
+    Q_INVOKABLE bool addProfileIgnore(const QString &profileName, const QString &ignoreExpr);
+    Q_INVOKABLE QString lookupEventLogDetail(const QString &profileName, const QString &relativePath) const;
+    Q_INVOKABLE void openProfileLog(const QString &profileName);
     Q_INVOKABLE void toggleProfileEnabled(const QString &name);
     Q_INVOKABLE bool deleteProfile(const QString &name);
 

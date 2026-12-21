@@ -23,9 +23,12 @@ ApplicationWindow {
     property int selectedProfileIndex: 0
     property string pendingRestorePath: ""
     property string pendingRestoreLabel: ""
+    property var inspectedEvent: null
+    property string inspectedLogDetail: ""
 
     readonly property bool typing: newProfileDialog.opened
                                    || restoreDialog.opened
+                                   || eventDetailDialog.opened
                                    || searchField.activeFocus
                                    || profLocalField.activeFocus
                                    || profRemoteField.activeFocus
@@ -62,6 +65,51 @@ ApplicationWindow {
         if (act === "delete" || act === "dry_delete") return "×"
         if (act === "failed" || act === "conflict") return "!"
         return "·"
+    }
+
+    function actionLabel(act) {
+        if (act === "upload" || act === "dry_upload") return qsTr("Upload")
+        if (act === "download" || act === "dry_download") return qsTr("Download")
+        if (act === "delete" || act === "dry_delete") return qsTr("Deleted")
+        if (act === "failed") return qsTr("Failed")
+        if (act === "conflict") return qsTr("Conflict")
+        if (act === "skipped") return qsTr("Skipped")
+        return act || ""
+    }
+
+    function suggestIgnoreFolder(relPath) {
+        if (!relPath) return ""
+        const parts = relPath.split("/").filter(function(p) { return p.length > 0 })
+        if (parts.length <= 1) return ""
+        // For dotfiles like .config/google-chrome/Default/Cookies, suggest .config/google-chrome
+        if ((parts[0] === ".config" || parts[0] === ".local") && parts.length >= 3) {
+            if (parts[0] === ".local" && (parts[1] === "share" || parts[1] === "state") && parts.length >= 4)
+                return parts[0] + "/" + parts[1] + "/" + parts[2]
+            return parts[0] + "/" + parts[1]
+        }
+        parts.pop()
+        return parts.join("/")
+    }
+
+    function diagnosisHint(detail) {
+        const lower = (detail || "").toLowerCase()
+        if (lower.indexOf("modified during synchronization") >= 0)
+            return qsTr("A running app or browser updated this file while Unison was scanning. Exclude this file or its parent folder if you don't need live app state synced.")
+        if (lower.indexOf("no such file or directory") >= 0)
+            return qsTr("This temporary or lock file disappeared before Unison finished copying it. Excluding its folder prevents repeated warnings.")
+        if (lower.indexOf("permission denied") >= 0)
+            return qsTr("Unison could not read or write this file due to filesystem permissions.")
+        return ""
+    }
+
+    function inspectEvent(ev) {
+        if (!ev) return
+        win.inspectedEvent = ev
+        const fromLog = (ev.action === "failed" || ev.action === "conflict" || ev.action === "skipped")
+            ? backend.lookupEventLogDetail(ev.profile || "", ev.path || "")
+            : ""
+        win.inspectedLogDetail = fromLog.length > (ev.message || "").length ? fromLog : (ev.message || "")
+        eventDetailDialog.open()
     }
 
     function formatIso(iso) {
@@ -190,7 +238,9 @@ ApplicationWindow {
                                 objectName: "statusLabel"
                                 Layout.fillWidth: true
                                 text: backend.running
-                                    ? qsTr("Syncing %1%").arg(backend.activePercent)
+                                    ? (backend.activePhase === "scanning"
+                                        ? qsTr("Scanning…")
+                                        : qsTr("Syncing %1%").arg(backend.activePercent))
                                     : win.stateLabel(backend.syncState)
                                 color: win.mutedColor
                                 font.pixelSize: 13
@@ -415,11 +465,20 @@ ApplicationWindow {
                                 }
 
                                 Button {
+                                    id: cancelSyncButton
                                     visible: backend.running
                                     text: qsTr("Cancel")
                                     Material.roundedScale: theme.radius
                                     focusPolicy: Qt.NoFocus
                                     onClicked: backend.cancelSync()
+                                    background: Rectangle {
+                                        implicitWidth: 84
+                                        implicitHeight: 34
+                                        radius: theme.radius
+                                        color: cancelSyncButton.hovered ? theme.colors.selection : win.panelColor
+                                        border.color: win.dangerColor
+                                        border.width: 1
+                                    }
                                 }
                             }
 
@@ -443,8 +502,11 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         Label {
                                             Layout.fillWidth: true
-                                            text: (backend.activeDryRun ? qsTr("Previewing %1") : qsTr("Syncing %1"))
-                                                .arg(backend.activeProfile || "all")
+                                            text: backend.activeDryRun
+                                                ? qsTr("Previewing %1").arg(backend.activeProfile || "all")
+                                                : (backend.activePhase === "scanning"
+                                                    ? qsTr("Scanning %1 for changes…").arg(backend.activeProfile || "all")
+                                                    : qsTr("Syncing %1 (%2%)").arg(backend.activeProfile || "all").arg(backend.activePercent))
                                             font.bold: true
                                         }
                                         Label {
@@ -727,6 +789,12 @@ ApplicationWindow {
                                                 color: win.mutedColor
                                                 font.pixelSize: 12
                                             }
+
+                                            Label {
+                                                text: "›"
+                                                color: win.mutedColor
+                                                font.pixelSize: 14
+                                            }
                                         }
 
                                         MouseArea {
@@ -734,7 +802,7 @@ ApplicationWindow {
                                             anchors.fill: parent
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: backend.openEventFolder(modelData.profile, modelData.path)
+                                            onClicked: win.inspectEvent(modelData)
                                         }
                                     }
                                 }
@@ -1054,18 +1122,35 @@ ApplicationWindow {
                                         Layout.fillHeight: true
                                         clip: true
                                         model: backend.conflicts
-                                        delegate: RowLayout {
+                                        delegate: Rectangle {
                                             required property var modelData
                                             width: ListView.view.width
-                                            spacing: 10
-                                            Label { text: "!"; color: win.dangerColor; font.bold: true }
-                                            Label { Layout.fillWidth: true; text: modelData.path + (modelData.message ? (" — " + modelData.message) : ""); elide: Text.ElideRight }
-                                            Button {
-                                                flat: true
-                                                text: qsTr("Open Folder")
-                                                Material.roundedScale: theme.radius
-                                                focusPolicy: Qt.NoFocus
-                                                onClicked: backend.openEventFolder(modelData.profile, modelData.path)
+                                            height: 36
+                                            radius: Math.min(4, theme.radius)
+                                            color: confMouse.containsMouse ? theme.colors.selection : "transparent"
+
+                                            MouseArea {
+                                                id: confMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: win.inspectEvent(modelData)
+                                            }
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 8
+                                                anchors.rightMargin: 8
+                                                spacing: 10
+                                                Label { text: "!"; color: win.dangerColor; font.bold: true }
+                                                Label { Layout.fillWidth: true; text: modelData.path + (modelData.message ? (" — " + modelData.message) : ""); elide: Text.ElideRight }
+                                                Button {
+                                                    flat: true
+                                                    text: qsTr("Details")
+                                                    Material.roundedScale: theme.radius
+                                                    focusPolicy: Qt.NoFocus
+                                                    onClicked: win.inspectEvent(modelData)
+                                                }
                                             }
                                         }
                                     }
@@ -1397,6 +1482,163 @@ ApplicationWindow {
                     Material.roundedScale: theme.radius
                     focusPolicy: Qt.NoFocus
                     onClicked: backend.pickFolder("newRemote", newRemoteField.text)
+                }
+            }
+        }
+    }
+
+    // Event / Issue Detail Inspector Dialog
+    Dialog {
+        id: eventDetailDialog
+        objectName: "eventDetailDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: win.inspectedEvent
+            ? qsTr("%1 · %2").arg(win.actionLabel(win.inspectedEvent.action)).arg(win.inspectedEvent.profile || "")
+            : qsTr("Event Details")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Close
+
+        readonly property bool isIssue: win.inspectedEvent !== null
+            && (win.inspectedEvent.action === "failed"
+                || win.inspectedEvent.action === "conflict"
+                || win.inspectedEvent.action === "skipped")
+        readonly property string suggestedFolder: win.inspectedEvent ? win.suggestIgnoreFolder(win.inspectedEvent.path || "") : ""
+        readonly property string hintText: win.diagnosisHint(win.inspectedLogDetail)
+
+        ColumnLayout {
+            implicitWidth: 560
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                Layout.fillWidth: true
+                text: win.inspectedEvent ? (win.inspectedEvent.path || "") : ""
+                font.bold: true
+                font.pixelSize: 15
+                wrapMode: Text.WrapAnywhere
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: win.inspectedEvent ? win.formatIso(win.inspectedEvent.ts) : ""
+                color: win.mutedColor
+                font.pixelSize: 12
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                visible: win.inspectedLogDetail.length > 0
+                Layout.preferredHeight: visible ? Math.min(180, detailText.implicitHeight + 20) : 0
+                radius: Math.min(4, theme.radius)
+                color: win.panelColor
+                border.color: eventDetailDialog.isIssue ? win.dangerColor : theme.colors.selection
+
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    clip: true
+
+                    TextArea {
+                        id: detailText
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        background: null
+                        text: win.inspectedLogDetail
+                        color: eventDetailDialog.isIssue ? win.dangerColor : theme.foreground
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                visible: eventDetailDialog.hintText.length > 0
+                Layout.preferredHeight: visible ? hintLabel.implicitHeight + 16 : 0
+                radius: Math.min(4, theme.radius)
+                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12)
+
+                Label {
+                    id: hintLabel
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    text: eventDetailDialog.hintText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                }
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Button {
+                    id: ignoreFolderBtn
+                    visible: eventDetailDialog.isIssue && eventDetailDialog.suggestedFolder.length > 0
+                    highlighted: true
+                    Material.roundedScale: theme.radius
+                    focusPolicy: Qt.NoFocus
+                    text: qsTr("Ignore Folder (%1)").arg(eventDetailDialog.suggestedFolder)
+                    onClicked: {
+                        if (win.inspectedEvent) {
+                            backend.addProfileIgnore(win.inspectedEvent.profile, "Path " + eventDetailDialog.suggestedFolder)
+                            eventDetailDialog.close()
+                        }
+                    }
+                    background: Rectangle {
+                        implicitHeight: 34
+                        radius: theme.radius
+                        color: ignoreFolderBtn.down ? Qt.darker(theme.accent, 1.15) : theme.accent
+                    }
+                    contentItem: Label {
+                        text: ignoreFolderBtn.text
+                        font: ignoreFolderBtn.font
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: 10
+                        rightPadding: 10
+                    }
+                }
+
+                Button {
+                    visible: eventDetailDialog.isIssue && win.inspectedEvent && (win.inspectedEvent.path || "").length > 0
+                    Material.roundedScale: theme.radius
+                    focusPolicy: Qt.NoFocus
+                    text: qsTr("Ignore This File")
+                    onClicked: {
+                        if (win.inspectedEvent) {
+                            backend.addProfileIgnore(win.inspectedEvent.profile, "Path " + win.inspectedEvent.path)
+                            eventDetailDialog.close()
+                        }
+                    }
+                }
+
+                Button {
+                    Material.roundedScale: theme.radius
+                    focusPolicy: Qt.NoFocus
+                    text: qsTr("Open Folder")
+                    onClicked: {
+                        if (win.inspectedEvent)
+                            backend.openEventFolder(win.inspectedEvent.profile, win.inspectedEvent.path)
+                    }
+                }
+
+                Button {
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    focusPolicy: Qt.NoFocus
+                    text: qsTr("Open Unison Log")
+                    onClicked: {
+                        if (win.inspectedEvent)
+                            backend.openProfileLog(win.inspectedEvent.profile)
+                    }
                 }
             }
         }

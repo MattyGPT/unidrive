@@ -88,13 +88,43 @@ QList<ParsedEvent> UnisonParser::finish() {
         processLine(m_buffer, &emitted);
         m_buffer.clear();
     }
+    flushPendingFailure(&emitted);
     return emitted;
+}
+
+void UnisonParser::flushPendingFailure(QList<ParsedEvent> *emitted) {
+    if (!m_hasPendingFailure)
+        return;
+    m_hasPendingFailure = false;
+    m_lastError = m_pendingFailure.path + QStringLiteral(": ") + m_pendingFailure.message;
+    m_allEvents.append(m_pendingFailure);
+    emitted->append(m_pendingFailure);
+    m_pendingFailure = ParsedEvent{};
 }
 
 void UnisonParser::processLine(const QString &rawLine, QList<ParsedEvent> *emitted) {
     const QString line = rawLine.trimmed();
-    if (line.isEmpty())
+    if (line.isEmpty()) {
+        flushPendingFailure(emitted);
         return;
+    }
+
+    // Unison often wraps `Failed [path]: ...` explanations across 2+ lines
+    // (e.g. "has been modified during synchronization. Transfer aborted." or
+    // "/path/to/file: No such file or directory"). Keep appending continuation
+    // lines until the next structured Unison record starts.
+    if (m_hasPendingFailure) {
+        static const QRegularExpression nextRecordRe(
+            QStringLiteral(R"(^(?:\[BGN\]|\[END\]|Failed\s+\[|Synchronization\s+|Unison\s+\d|Nothing to do:|Saving synchronizer|\d+%\s+\d+/\d+|failed:|skipped:))"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (!nextRecordRe.match(line).hasMatch()) {
+            if (!m_pendingFailure.message.isEmpty())
+                m_pendingFailure.message.append(QLatin1Char(' '));
+            m_pendingFailure.message.append(line);
+            return;
+        }
+        flushPendingFailure(emitted);
+    }
 
     if (line.contains(QStringLiteral("Proceed with propagating updates?"))) {
         m_progress.sawProceedPrompt = true;
@@ -268,22 +298,20 @@ void UnisonParser::processLine(const QString &rawLine, QList<ParsedEvent> *emitt
         return;
     }
 
-    // Failed [<path>]: <reason>
+    // Failed [<path>]: <reason> (may continue on subsequent lines)
     static const QRegularExpression failedRe(QStringLiteral(R"(^Failed\s+\[(.+?)\]:\s*(.*)$)"));
     if (const QRegularExpressionMatch m = failedRe.match(line); m.hasMatch()) {
         const QString path = m.captured(1).trimmed();
         const QString reason = m.captured(2).trimmed();
         m_inFlightAction.remove(path);
         m_inFlightNote.remove(path);
-        ParsedEvent ev;
-        ev.ts = isoNow();
-        ev.profile = m_profile;
-        ev.action = QStringLiteral("failed");
-        ev.path = path;
-        ev.message = reason;
-        m_lastError = path + QStringLiteral(": ") + reason;
-        m_allEvents.append(ev);
-        emitted->append(ev);
+        m_pendingFailure = ParsedEvent{};
+        m_pendingFailure.ts = isoNow();
+        m_pendingFailure.profile = m_profile;
+        m_pendingFailure.action = QStringLiteral("failed");
+        m_pendingFailure.path = path;
+        m_pendingFailure.message = reason;
+        m_hasPendingFailure = true;
         return;
     }
 
